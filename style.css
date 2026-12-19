@@ -563,3 +563,105 @@ input[type=range] {width:100%;accent-color:#314b37;padding:0;display:block}
 #stickerEditor {margin:0}
 @media(max-width:760px){.welcome{grid-template-columns:1fr 100px;padding:20px}.sample-print{width:90px}.sample-print div{height:45px}.steps button{font-size:12px;min-width:80px;padding:9px 5px}h2{font-size:26px}.camera-tools{flex-wrap:wrap;justify-content:flex-end}.paperarea{padding:15px}}
 .studio:has(#cameraPanel[hidden]) {grid-template-columns:minmax(0,540px);justify-content:center}
+
+/* Orientation is shared by the camera, layout thumbnails and captured photos. */
+:root {
+    --photo-ratio: 16/9;
+    --photo-aspect: 1.7777778;
+}
+.orientation-field { max-width: 300px; margin: 18px 0; }
+.view, .photo-card img, .photo-card .blank, .mini-layout span {
+    aspect-ratio: var(--photo-ratio);
+}
+[data-orientation="portrait"] .view:not(:fullscreen) {
+    max-width: 100%;
+    margin-inline: auto;
+    width: 100%;
+}
+.view:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    aspect-ratio: auto;
+    max-width: none;
+}
+.view:fullscreen video {
+    width: min(100vw, calc(100vh * var(--photo-aspect)));
+    height: min(100vh, calc(100vw / var(--photo-aspect)));
+    margin: auto;
+}
+
+/* Each layout card reserves a bounded thumbnail area. The grid's explicit
+   rows/columns fit the scaled print; no intrinsic photo aspect can overflow. */
+.layout-card {
+    grid-template-rows: 142px auto;
+    min-width: 0;
+    min-height: 194px;
+    overflow: hidden;
+    align-content: start;
+}
+.layout-card .mini-layout-area {
+    width: 100%;
+    min-width: 0;
+    height: 142px;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+}
+.layout-card .mini-layout {
+    display: grid;
+    box-sizing: border-box;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    max-height: 132px;
+    place-items: stretch;
+    align-content: stretch;
+    justify-content: stretch;
+    overflow: hidden;
+}
+.layout-card .mini-layout span {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    aspect-ratio: auto;
+    margin: 0;
+}
+.layout-card .layout-name {
+    display: block;
+    line-height: 1.3;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+    .layout-options {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .layout-card {
+        padding: 12px 8px;
+        gap: 7px;
+        min-height: 178px;
+    }
+}
+
+/* Safari-friendly camera stacking: one stream, uncropped foreground in Fit. */
+.view #videoBackdrop {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+    filter:blur(16px) brightness(.65);pointer-events:none;z-index:0}
+.view #video {position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;
+    z-index:1;object-position:center;aspect-ratio:auto}
+.view:after {z-index:2}
+.view .placeholder {z-index:3}
+.view #countdown {z-index:4}
+.view #flash {z-index:5}
+.view:fullscreen #video {
+    width:min(100vw,calc(100vh * var(--photo-aspect)));
+    height:min(100vh,calc(100vw / var(--photo-aspect)));
+    margin:auto;
+}
+#framingHint {margin-top:10px;font-size:13px}
+
+/* Camera and print share the selected aspect ratio. */
+:root { --print-ratio: 16/9; }
+.photo-card img, .photo-card .blank { aspect-ratio: var(--print-ratio); }
