@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-orientation="portrait">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -35,6 +35,7 @@
 
       <section id="layoutPanel" class="booth" hidden>
         <h2>Choose your layout</h2>
+        <p>Portrait camera · classic 4:3 photos</p>
         <div class="layout-options" id="layoutOptions"></div>
         <div class="actions"><button class="primary" id="layoutNext">Continue to camera</button></div>
       </section>
@@ -44,6 +45,7 @@
           <section class="booth" id="cameraPanel">
             <div class="sectionhead"><span>Camera</span><div class="camera-tools"><span id="counter" class="counter">0 / 4 photos</span><button class="camera-stop" id="stopCamera" disabled>Stop camera</button></div></div>
             <div class="view" id="view">
+              <video id="videoBackdrop" aria-hidden="true" autoplay muted playsinline></video>
               <video id="video" autoplay muted playsinline></video>
               <div class="placeholder" id="placeholder"><div class="lens"><i></i></div><strong>Ready for your close-up?</strong><p>Enable your camera to start your photo session.</p><button id="camera">Enable camera</button></div>
               <div id="countdown" class="countdown" aria-live="assertive"></div><div id="flash" class="flash"></div>
@@ -51,12 +53,17 @@
             <div class="controls">
               <div class="control"><label for="timer">Countdown</label><select id="timer"><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option></select></div>
               <div class="control"><label for="filter">Filter</label><select id="filter"><option value="none">Original</option><option value="bw">B&amp;W</option><option value="vintage">Vintage</option><option value="pop">Pop</option><option value="soft">Soft</option></select></div>
+              <div class="control"><label for="framing">Framing</label><select id="framing">
+                <option value="fit">Fit full view</option>
+                <option value="fill">Fill (crop edges)</option>
+              </select></div>
               <div class="control"><label for="facing">Camera</label><select id="facing"><option value="user">Front</option><option value="environment">Rear</option></select></div>
             </div>
             <div class="toggles"><label><input type="checkbox" id="mirror" checked> Mirror preview</label><label><input type="checkbox" id="sound" checked> Shutter sound</label><button class="textlink" id="fullscreen">Fullscreen</button></div>
             <div class="range-row"><label>Brightness <input type="range" id="brightness" min="70" max="140" value="100"></label><label>Contrast <input type="range" id="contrast" min="70" max="140" value="100"></label></div>
             <div class="actions"><button id="start" class="primary" disabled>Start photo session</button><button id="upload" class="secondary">Add photos</button><button id="clear" class="secondary" disabled>Reset</button></div>
             <input type="file" id="files" multiple accept="image/*" hidden>
+            <p class="fine" id="framingHint">Fit keeps the full camera view. Fill crops the edges to match the selected orientation.</p>
             <p class="hint" id="hint" role="status">Choose your layout, countdown and filter.</p>
             <div id="photoControls" class="photo-controls"></div>
             <div class="actions"><button class="primary" id="decorate" disabled>Decorate photos</button></div>

@@ -20,3 +20,8 @@ Upload **index.html, style.css, script.js, gif.js** together to the root of your
 - All processing is done locally in your browser. GIF encoding is included in gif.js and requires no third-party service. It uses a 256-colour palette and a 320-pixel-wide output.
 
 Camera access requires HTTPS or localhost. Rear-camera selection relies on available device cameras and browser support. Fullscreen may vary across mobile browsers. The handwritten font uses the browser's installed cursive font. Camera capture requires permission; you can test with uploaded photos without a camera.
+
+## Portrait-only camera and classic print
+The camera uses an upright 3:4 preview, and all printed photos use the classic 4:3 ratio. Landscape and the orientation dropdowns have been removed. The original camera/upload image is retained in memory up to 1600px on its longest edge for accurate framing.
+
+Fit full view is the default, keeping the entire native feed with a soft background when the source and output shapes differ. Fill crops the edges. The front/rear camera is requested without forced sensor dimensions. Browser camera APIs cannot restore a blocked or hardware-cropped field of view. The source resolution is shown during capture. PNG/GIF use the same selected framing and 4:3 photo output.
