@@ -4,6 +4,7 @@
 
 const $ = id => document.getElementById(id);
 const video = $('video');
+const backdrop = $('videoBackdrop');
 const canvas = $('printCanvas');
 const layouts = [
     { id: 'strip3', label: '3-cut strip', count: 3, cols: 1 },
@@ -31,6 +32,7 @@ const fonts = {
     mono: '42px "Courier New", monospace', hand: 'italic 49px cursive'
 };
 let layout = layouts[1];
+let orientation = 'landscape';
 let photos = Array(layout.count).fill(null);
 let stream = null, connecting = false, capturing = false, importing = false, exporting = false;
 let cameraRequest = 0, run = 0, selectedStep = 0, replaceIndex = null;
@@ -84,10 +86,14 @@ layouts.forEach(item => {
     button.dataset.layout = item.id;
     const miniature = document.createElement('div');
     miniature.className = 'mini-layout';
-    miniature.style.gridTemplateColumns = 'repeat(' + item.cols + ', minmax(0,1fr))';
-    if (item.cols === 1) miniature.style.width = item.count === 6 ? '43px' : item.count === 4 ? '58px' : item.count === 3 ? '72px' : '90px';
+    const miniatureArea = document.createElement('div');
+    miniatureArea.className = 'mini-layout-area';
+    const name = document.createElement('span');
+    name.className = 'layout-name';
+    name.textContent = item.label;
     for (let i = 0; i < item.count; i++) miniature.append(document.createElement('span'));
-    button.append(miniature, document.createTextNode(item.label));
+    miniatureArea.append(miniature);
+    button.append(miniatureArea, name);
     button.onclick = () => {
         if (busy()) return;
         if (photos.slice(item.count).some(Boolean) && !confirm('This smaller layout will remove photos outside it. Continue?')) return;
@@ -103,6 +109,18 @@ function updateLayoutOptions() {
         const active = button.dataset.layout === layout.id;
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', active);
+        const item = layouts.find(option => option.id === button.dataset.layout);
+        const miniature = button.querySelector('.mini-layout');
+        // Scale the complete print, including footer, not each photo independently.
+        const {width, height, rows, pad, gap} = geometry(item);
+        const scale = Math.min(96 / width, 132 / height);
+        miniature.style.width = (width * scale) + 'px';
+        miniature.style.height = (height * scale) + 'px';
+        miniature.style.gridTemplateColumns = 'repeat(' + item.cols + ', minmax(0,1fr))';
+        miniature.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0,1fr))';
+        miniature.style.gap = (gap * scale) + 'px';
+        miniature.style.padding = (pad * scale) + 'px';
+        miniature.style.paddingBottom = ((pad + 125) * scale) + 'px';
     });
 }
 colours.forEach(([background, foreground, name], index) => {
@@ -132,6 +150,9 @@ function updateControls() {
     $('upload').disabled = busy();
     $('newSession').disabled = busy();
     $('facing').disabled = busy() || connecting;
+    $('orientation').disabled = busy() || connecting;
+    $('framing').disabled = busy() || connecting;
+    $('layoutOrientation').disabled = busy() || connecting;
     $('timer').disabled = capturing;
     $('decorate').disabled = busy() || !filled();
     $('save').disabled = busy() || !filled();
@@ -151,16 +172,30 @@ function cssFilter() {
     return [filters[$('filter').value], 'brightness(' + $('brightness').value / 100 + ')', 'contrast(' + $('contrast').value / 100 + ')'].filter(Boolean).join(' ');
 }
 
-function applyVideoStyle() {
-    video.style.filter = cssFilter();
-    video.style.transform = $('mirror').checked ? 'scaleX(-1)' : 'none';
+function framingMode() {
+    const choice = $('framing').value;
+    return choice === 'auto' ? (orientation === 'landscape' ? 'fill' : 'fit') : choice;
 }
+function applyVideoStyle() {
+    const mirrored = $('mirror').checked;
+    const fit = framingMode() === 'fit';
+    video.style.filter = cssFilter();
+    video.style.transform = mirrored ? 'scaleX(-1)' : 'none';
+    video.style.objectFit = fit ? 'contain' : 'cover';
+    backdrop.style.transform = mirrored ? 'scale(-1.08,1.08)' : 'scale(1.08)';
+    backdrop.style.display = fit && stream && !connecting ? 'block' : 'none';
+    const source = video.videoWidth && video.videoHeight ? ' Camera feed: ' + video.videoWidth + ' × ' + video.videoHeight + '.' : '';
+    $('framingHint').textContent = (fit ? 'Fit keeps the full camera view, with soft background padding if needed.' : 'Fill fills the frame, cropping edges if the camera ratio is different.') + (orientation === 'portrait' ? ' Print: classic 4:3 photos.' : '') + source;
+}
+video.addEventListener('resize', applyVideoStyle);
+$('framing').onchange = () => { applyVideoStyle(); render(); };
 
 function stopCamera(message = 'Camera stopped. Your captured photos are kept.') {
     cameraRequest++; connecting = false; run++; capturing = false;
     const previous = stream; stream = null;
     previous?.getTracks().forEach(track => track.stop());
     video.pause(); video.srcObject = null; video.style.display = 'none';
+    backdrop.pause(); backdrop.srcObject = null; backdrop.style.display = 'none';
     $('placeholder').style.display = 'block';
     $('countdown').textContent = ''; $('flash').style.opacity = 0;
     $('camera').textContent = 'Enable camera';
@@ -176,13 +211,15 @@ async function enableCamera() {
     try {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera requires HTTPS or localhost.');
         acquired = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: $('facing').value }, width: { ideal: 1280 }, height: { ideal: 960 } },
+            // Let the browser negotiate its native field of view; output orientation is independent.
+            video: { facingMode: { ideal: $('facing').value } },
             audio: false
         });
         if (request !== cameraRequest) { acquired.getTracks().forEach(t => t.stop()); return false; }
         stream = acquired; video.srcObject = acquired; await video.play();
         if (request !== cameraRequest) return false;
         connecting = false; video.style.display = 'block'; $('placeholder').style.display = 'none';
+        backdrop.srcObject = acquired; backdrop.play().catch(() => {});
         acquired.getVideoTracks().forEach(track => track.addEventListener('ended', () => {
             if (stream === acquired) stopCamera('Camera disconnected.');
         }));
@@ -221,6 +258,31 @@ function crop(ctx, image, x, y, w, h, mirror = false) {
     ctx.restore();
 }
 
+function fittedRect(iw, ih, x, y, w, h) {
+    const scale = Math.min(w / iw, h / ih);
+    return { x: x + (w-iw*scale)/2, y: y + (h-ih*scale)/2, w: iw*scale, h: ih*scale };
+}
+
+function drawFramedPhoto(ctx, image, x, y, w, h) {
+    if (framingMode() === 'fill') { crop(ctx, image, x, y, w, h); return; }
+
+    // Soft background fills unused space, while the foreground remains uncropped.
+    const small = document.createElement('canvas');
+    small.width = 24; small.height = Math.max(1, Math.round(24*h/w));
+    crop(small.getContext('2d'),image,0,0,small.width,small.height);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(small,x,y,w,h);
+    ctx.save();
+    ctx.filter = 'none';
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(x,y,w,h);
+    ctx.restore();
+    const rect = fittedRect(image.naturalWidth || image.width, image.naturalHeight || image.height,x,y,w,h);
+    ctx.drawImage(image,rect.x,rect.y,rect.w,rect.h);
+    ctx.restore();
+}
+
 function loadImage(src) {
     return new Promise((resolve, reject) => {
         const image = new Image();
@@ -228,10 +290,46 @@ function loadImage(src) {
     });
 }
 
+function getOrientation() {
+    return orientation === 'portrait'
+        ? { width: 960, height: 1280, ratio: '3/4', aspect: 3/4 }
+        : { width: 1280, height: 720, ratio: '16/9', aspect: 16/9 };
+}
+
+function getPrintAspect() {
+    // Classic 4:3 cut photos for portrait sessions, independent of camera framing.
+    return orientation === 'portrait' ? 4 / 3 : 16 / 9;
+}
+
+function setOrientation(value) {
+    if (busy() || connecting) return;
+    orientation = value === 'portrait' ? 'portrait' : 'landscape';
+    const {ratio, aspect} = getOrientation();
+    $('orientation').value = orientation;
+    $('layoutOrientation').value = orientation;
+    document.documentElement.dataset.orientation = orientation === 'landscape' ? 'landscape' : 'portrait';
+    document.documentElement.style.setProperty('--photo-ratio', ratio);
+    document.documentElement.style.setProperty('--photo-aspect', String(aspect));
+    document.documentElement.style.setProperty('--print-ratio', orientation === 'portrait' ? '4/3' : '16/9');
+    updateLayoutOptions();
+    applyVideoStyle();
+    render();
+}
+
+$('orientation').onchange = event => setOrientation(event.target.value);
+$('layoutOrientation').onchange = event => setOrientation(event.target.value);
+
 async function makePhoto(source, mirror = false) {
+    // Preserve the full camera/upload image so switching orientation is reversible.
+    // The selected ratio is applied when displaying and exporting each photo.
+    const iw = source.videoWidth || source.naturalWidth || source.width;
+    const ih = source.videoHeight || source.naturalHeight || source.height;
+    if (!iw || !ih) throw new Error('Image is not ready');
+    const scale = Math.min(1, 1600 / Math.max(iw, ih));
     const surface = document.createElement('canvas');
-    surface.width = 1000; surface.height = 750;
-    crop(surface.getContext('2d'), source, 0, 0, 1000, 750, mirror);
+    surface.width = Math.max(1, Math.round(iw * scale));
+    surface.height = Math.max(1, Math.round(ih * scale));
+    crop(surface.getContext('2d'), source, 0, 0, surface.width, surface.height, mirror);
     const src = surface.toDataURL('image/jpeg', .93);
     return { src, image: await loadImage(src) };
 }
@@ -334,7 +432,7 @@ function renderPhotos() {
         card.ondragover = event => { if (dragPhoto !== null) event.preventDefault(); };
         card.ondrop = event => { event.preventDefault(); if (dragPhoto !== null) swapPhotos(dragPhoto, index); dragPhoto = null; };
         const thumb = photo ? new Image() : document.createElement('div');
-        if (photo) { thumb.src = photo.src; thumb.alt = 'Photo ' + (index + 1); thumb.style.filter = cssFilter(); }
+        if (photo) { thumb.src = photo.src; thumb.alt = 'Photo ' + (index + 1); thumb.style.filter = cssFilter(); thumb.style.objectFit = framingMode() === 'fit' ? 'contain' : 'cover'; thumb.style.background = '#222a25'; }
         else { thumb.className = 'blank'; thumb.textContent = index + 1; }
         const btn = (label, action, disabled = false) => {
             const button = document.createElement('button'); button.textContent = label;
@@ -385,7 +483,7 @@ function currentDate() {
 function geometry(printLayout) {
     const width = 800, pad = Number($('borderWidth').value), gap = 18;
     const cellW = (width - pad*2 - (printLayout.cols-1)*gap) / printLayout.cols;
-    const cellH = cellW * .75;
+    const cellH = cellW / getPrintAspect();
     const rows = Math.ceil(printLayout.count / printLayout.cols);
     const foot = 125;
     return { width, pad, gap, cellW, cellH, rows, height: Math.round(2*pad + rows*cellH + (rows-1)*gap + foot) };
@@ -435,7 +533,7 @@ function paintPrint(target, printLayout = layout, items = photos, includeSticker
         if (items[i]) {
             ctx.save();
             if ('filter' in ctx) ctx.filter=cssFilter();
-            crop(ctx,items[i].image,x,y,g.cellW,g.cellH);
+            drawFramedPhoto(ctx,items[i].image,x,y,g.cellW,g.cellH);
             ctx.restore();
             if (!('filter' in ctx) && cssFilter()!=='brightness(1) contrast(1)') fallbackFilter(ctx,x,y,g.cellW,g.cellH);
         } else {
@@ -534,4 +632,4 @@ $('gif').onclick=async()=>{
     finally{exporting=false;updateControls();}
 };
 
-updateLayoutOptions();applyVideoStyle();render();setStep(0);
+updateLayoutOptions();applyVideoStyle();setOrientation(orientation);setStep(0);

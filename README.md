@@ -20,3 +20,9 @@ Upload **index.html, style.css, script.js, gif.js** together to the root of your
 - All processing is done locally in your browser. GIF encoding is included in gif.js and requires no third-party service. It uses a 256-colour palette and a 320-pixel-wide output.
 
 Camera access requires HTTPS or localhost. Rear-camera selection relies on available device cameras and browser support. Fullscreen may vary across mobile browsers. The handwritten font uses the browser's installed cursive font. Camera capture requires permission; you can test with uploaded photos without a camera.
+
+## Photo orientation
+Choose Landscape (16:9) or Portrait (4:3 print) in the layout screen or camera controls. Both selectors stay synchronized. Landscape remains 16:9. Portrait has an upright 3:4 camera view, but its photo thumbnails, layout cards, print preview, PNG and GIF now use classic 4:3 output proportions. The original camera/upload image is kept in memory up to 1600px on its longest edge, so changing orientation recrops rather than permanently discarding the original image. Camera resolution is requested as a preference; actual sensor dimensions depend on the device. This changes output framing, not physical device rotation.
+
+## Portrait camera framing
+Portrait (3:4) matches a common camera aspect ratio and reduces cropping compared with 9:16. Auto framing now uses Fit for portrait and Fill for landscape. Fit keeps the entire native feed and fills any gaps with a soft background. Fill crops the edges. The front/rear camera is requested without forced sensor dimensions, reducing device-specific cropping from incompatible constraints. Browser camera APIs cannot restore a field of view already cropped by the hardware or operating system. The source resolution is shown while the camera is active. PNG and GIF use the selected framing, too. 
