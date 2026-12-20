@@ -4,6 +4,7 @@
 
 const $ = id => document.getElementById(id);
 const video = $('video');
+const backdrop = $('videoBackdrop');
 const canvas = $('printCanvas');
 const layouts = [
     { id: 'strip3', label: '3-cut strip', count: 3, cols: 1 },
@@ -31,11 +32,12 @@ const fonts = {
     mono: '42px "Courier New", monospace', hand: 'italic 49px cursive'
 };
 let layout = layouts[1];
+let orientation = 'landscape';
 let photos = Array(layout.count).fill(null);
 let stream = null, connecting = false, capturing = false, importing = false, exporting = false;
 let cameraRequest = 0, run = 0, selectedStep = 0, replaceIndex = null;
 let frame = colours[0][0], ink = colours[0][1];
-let overlay = null, overlayRequest = 0;
+let overlay = null, overlayData = null, overlayRequest = 0;
 let stickers = [], selectedSticker = -1, draggingSticker = null;
 let dragPhoto = null, audio = null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -71,7 +73,8 @@ $('newSession').onclick = () => {
     if (filled() && !confirm('Start a new session and clear your current photos?')) return;
     stopCamera();
     photos = Array(layout.count).fill(null);
-    stickers = []; selectedSticker = -1; overlay = null; overlayRequest++;
+    stickers = []; selectedSticker = -1; overlay = null; overlayData = null; overlayRequest++;
+    clearRecovery();
     $('customFrame').value = ''; $('removeFrame').hidden = true;
     $('stickerEditor').hidden = true;
     setStep(0);
@@ -84,10 +87,14 @@ layouts.forEach(item => {
     button.dataset.layout = item.id;
     const miniature = document.createElement('div');
     miniature.className = 'mini-layout';
-    miniature.style.gridTemplateColumns = 'repeat(' + item.cols + ', minmax(0,1fr))';
-    if (item.cols === 1) miniature.style.width = item.count === 6 ? '43px' : item.count === 4 ? '58px' : item.count === 3 ? '72px' : '90px';
+    const miniatureArea = document.createElement('div');
+    miniatureArea.className = 'mini-layout-area';
+    const name = document.createElement('span');
+    name.className = 'layout-name';
+    name.textContent = item.label;
     for (let i = 0; i < item.count; i++) miniature.append(document.createElement('span'));
-    button.append(miniature, document.createTextNode(item.label));
+    miniatureArea.append(miniature);
+    button.append(miniatureArea, name);
     button.onclick = () => {
         if (busy()) return;
         if (photos.slice(item.count).some(Boolean) && !confirm('This smaller layout will remove photos outside it. Continue?')) return;
@@ -103,6 +110,18 @@ function updateLayoutOptions() {
         const active = button.dataset.layout === layout.id;
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', active);
+        const item = layouts.find(option => option.id === button.dataset.layout);
+        const miniature = button.querySelector('.mini-layout');
+        // Scale the complete print, including footer, not each photo independently.
+        const {width, height, rows, pad, gap} = geometry(item);
+        const scale = Math.min(96 / width, 132 / height);
+        miniature.style.width = (width * scale) + 'px';
+        miniature.style.height = (height * scale) + 'px';
+        miniature.style.gridTemplateColumns = 'repeat(' + item.cols + ', minmax(0,1fr))';
+        miniature.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0,1fr))';
+        miniature.style.gap = (gap * scale) + 'px';
+        miniature.style.padding = (pad * scale) + 'px';
+        miniature.style.paddingBottom = ((pad + 125) * scale) + 'px';
     });
 }
 colours.forEach(([background, foreground, name], index) => {
@@ -132,6 +151,9 @@ function updateControls() {
     $('upload').disabled = busy();
     $('newSession').disabled = busy();
     $('facing').disabled = busy() || connecting;
+    $('orientation').disabled = busy() || connecting;
+    $('framing').disabled = busy() || connecting;
+    $('layoutOrientation').disabled = busy() || connecting;
     $('timer').disabled = capturing;
     $('decorate').disabled = busy() || !filled();
     $('save').disabled = busy() || !filled();
@@ -151,16 +173,30 @@ function cssFilter() {
     return [filters[$('filter').value], 'brightness(' + $('brightness').value / 100 + ')', 'contrast(' + $('contrast').value / 100 + ')'].filter(Boolean).join(' ');
 }
 
-function applyVideoStyle() {
-    video.style.filter = cssFilter();
-    video.style.transform = $('mirror').checked ? 'scaleX(-1)' : 'none';
+function framingMode() {
+    const choice = $('framing').value;
+    return choice === 'fit' ? 'fit' : 'fill';
 }
+function applyVideoStyle() {
+    const mirrored = $('mirror').checked;
+    const fit = framingMode() === 'fit';
+    video.style.filter = cssFilter();
+    video.style.transform = mirrored ? 'scaleX(-1)' : 'none';
+    video.style.objectFit = fit ? 'contain' : 'cover';
+    backdrop.style.transform = mirrored ? 'scale(-1.08,1.08)' : 'scale(1.08)';
+    backdrop.style.display = fit && stream && !connecting ? 'block' : 'none';
+    const source = video.videoWidth && video.videoHeight ? ' Camera feed: ' + video.videoWidth + ' × ' + video.videoHeight + '.' : '';
+    $('framingHint').textContent = (fit ? 'Fit keeps the full camera view, with soft background padding if needed.' : 'Fill fills the frame, cropping edges if the camera ratio is different.') + (orientation === 'portrait' ? ' Print: classic 4:3 photos.' : '') + source;
+}
+video.addEventListener('resize', applyVideoStyle);
+$('framing').onchange = () => { applyVideoStyle(); render(); };
 
 function stopCamera(message = 'Camera stopped. Your captured photos are kept.') {
     cameraRequest++; connecting = false; run++; capturing = false;
     const previous = stream; stream = null;
     previous?.getTracks().forEach(track => track.stop());
     video.pause(); video.srcObject = null; video.style.display = 'none';
+    backdrop.pause(); backdrop.srcObject = null; backdrop.style.display = 'none';
     $('placeholder').style.display = 'block';
     $('countdown').textContent = ''; $('flash').style.opacity = 0;
     $('camera').textContent = 'Enable camera';
@@ -176,13 +212,15 @@ async function enableCamera() {
     try {
         if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera requires HTTPS or localhost.');
         acquired = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: $('facing').value }, width: { ideal: 1280 }, height: { ideal: 960 } },
+            // Let the browser negotiate its native field of view; output orientation is independent.
+            video: { facingMode: { ideal: $('facing').value } },
             audio: false
         });
         if (request !== cameraRequest) { acquired.getTracks().forEach(t => t.stop()); return false; }
         stream = acquired; video.srcObject = acquired; await video.play();
         if (request !== cameraRequest) return false;
         connecting = false; video.style.display = 'block'; $('placeholder').style.display = 'none';
+        backdrop.srcObject = acquired; backdrop.play().catch(() => {});
         acquired.getVideoTracks().forEach(track => track.addEventListener('ended', () => {
             if (stream === acquired) stopCamera('Camera disconnected.');
         }));
@@ -221,6 +259,31 @@ function crop(ctx, image, x, y, w, h, mirror = false) {
     ctx.restore();
 }
 
+function fittedRect(iw, ih, x, y, w, h) {
+    const scale = Math.min(w / iw, h / ih);
+    return { x: x + (w-iw*scale)/2, y: y + (h-ih*scale)/2, w: iw*scale, h: ih*scale };
+}
+
+function drawFramedPhoto(ctx, image, x, y, w, h) {
+    if (framingMode() === 'fill') { crop(ctx, image, x, y, w, h); return; }
+
+    // Soft background fills unused space, while the foreground remains uncropped.
+    const small = document.createElement('canvas');
+    small.width = 24; small.height = Math.max(1, Math.round(24*h/w));
+    crop(small.getContext('2d'),image,0,0,small.width,small.height);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(small,x,y,w,h);
+    ctx.save();
+    ctx.filter = 'none';
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(x,y,w,h);
+    ctx.restore();
+    const rect = fittedRect(image.naturalWidth || image.width, image.naturalHeight || image.height,x,y,w,h);
+    ctx.drawImage(image,rect.x,rect.y,rect.w,rect.h);
+    ctx.restore();
+}
+
 function loadImage(src) {
     return new Promise((resolve, reject) => {
         const image = new Image();
@@ -228,10 +291,46 @@ function loadImage(src) {
     });
 }
 
+function getOrientation() {
+    return orientation === 'portrait'
+        ? { width: 1280, height: 960, ratio: '4/3', aspect: 4/3 }
+        : { width: 1280, height: 720, ratio: '16/9', aspect: 16/9 };
+}
+
+function getPrintAspect() {
+    // Camera and print always share the same aspect ratio.
+    return getOrientation().aspect;
+}
+
+function setOrientation(value) {
+    if (busy() || connecting) return;
+    orientation = value === 'portrait' ? 'portrait' : 'landscape';
+    const {ratio, aspect} = getOrientation();
+    $('orientation').value = orientation;
+    $('layoutOrientation').value = orientation;
+    document.documentElement.dataset.orientation = orientation === 'landscape' ? 'landscape' : 'portrait';
+    document.documentElement.style.setProperty('--photo-ratio', ratio);
+    document.documentElement.style.setProperty('--photo-aspect', String(aspect));
+    document.documentElement.style.setProperty('--print-ratio', ratio);
+    updateLayoutOptions();
+    applyVideoStyle();
+    render();
+}
+
+$('orientation').onchange = event => setOrientation(event.target.value);
+$('layoutOrientation').onchange = event => setOrientation(event.target.value);
+
 async function makePhoto(source, mirror = false) {
+    // Preserve the full camera/upload image so switching orientation is reversible.
+    // The selected ratio is applied when displaying and exporting each photo.
+    const iw = source.videoWidth || source.naturalWidth || source.width;
+    const ih = source.videoHeight || source.naturalHeight || source.height;
+    if (!iw || !ih) throw new Error('Image is not ready');
+    const scale = Math.min(1, 1600 / Math.max(iw, ih));
     const surface = document.createElement('canvas');
-    surface.width = 1000; surface.height = 750;
-    crop(surface.getContext('2d'), source, 0, 0, 1000, 750, mirror);
+    surface.width = Math.max(1, Math.round(iw * scale));
+    surface.height = Math.max(1, Math.round(ih * scale));
+    crop(surface.getContext('2d'), source, 0, 0, surface.width, surface.height, mirror);
     const src = surface.toDataURL('image/jpeg', .93);
     return { src, image: await loadImage(src) };
 }
@@ -295,7 +394,7 @@ async function captureSession(indices) {
 $('start').onclick = () => captureSession(photos.map((_, i) => i));
 $('clear').onclick = () => {
     if (busy()) return;
-    photos = Array(layout.count).fill(null); hint('Ready for a new session.'); render();
+    photos = Array(layout.count).fill(null); clearRecovery(); hint('Ready for a new session.'); render();
 };
 $('upload').onclick = () => { replaceIndex = null; $('files').multiple = true; $('files').click(); };
 $('files').onchange = async event => {
@@ -334,7 +433,7 @@ function renderPhotos() {
         card.ondragover = event => { if (dragPhoto !== null) event.preventDefault(); };
         card.ondrop = event => { event.preventDefault(); if (dragPhoto !== null) swapPhotos(dragPhoto, index); dragPhoto = null; };
         const thumb = photo ? new Image() : document.createElement('div');
-        if (photo) { thumb.src = photo.src; thumb.alt = 'Photo ' + (index + 1); thumb.style.filter = cssFilter(); }
+        if (photo) { thumb.src = photo.src; thumb.alt = 'Photo ' + (index + 1); thumb.style.filter = cssFilter(); thumb.style.objectFit = framingMode() === 'fit' ? 'contain' : 'cover'; thumb.style.background = '#222a25'; }
         else { thumb.className = 'blank'; thumb.textContent = index + 1; }
         const btn = (label, action, disabled = false) => {
             const button = document.createElement('button'); button.textContent = label;
@@ -385,7 +484,7 @@ function currentDate() {
 function geometry(printLayout) {
     const width = 800, pad = Number($('borderWidth').value), gap = 18;
     const cellW = (width - pad*2 - (printLayout.cols-1)*gap) / printLayout.cols;
-    const cellH = cellW * .75;
+    const cellH = cellW / getPrintAspect();
     const rows = Math.ceil(printLayout.count / printLayout.cols);
     const foot = 125;
     return { width, pad, gap, cellW, cellH, rows, height: Math.round(2*pad + rows*cellH + (rows-1)*gap + foot) };
@@ -435,7 +534,7 @@ function paintPrint(target, printLayout = layout, items = photos, includeSticker
         if (items[i]) {
             ctx.save();
             if ('filter' in ctx) ctx.filter=cssFilter();
-            crop(ctx,items[i].image,x,y,g.cellW,g.cellH);
+            drawFramedPhoto(ctx,items[i].image,x,y,g.cellW,g.cellH);
             ctx.restore();
             if (!('filter' in ctx) && cssFilter()!=='brightness(1) contrast(1)') fallbackFilter(ctx,x,y,g.cellW,g.cellH);
         } else {
@@ -467,12 +566,20 @@ function renderPrint() {
 ['pattern','borderWidth','caption','font','dateStyle'].forEach(id => $(id).oninput = renderPrint);
 $('customFrame').onchange = async event => {
     const file=event.target.files[0];if(!file)return;
-    const request=++overlayRequest,url=URL.createObjectURL(file);
-    try {const loaded=await loadImage(url);if(request!==overlayRequest)return;overlay=loaded;$('removeFrame').hidden=false;renderPrint();}
-    catch {alert('That PNG could not be opened.');}
-    finally {URL.revokeObjectURL(url);}
+    const request=++overlayRequest;
+    try {
+        const data=await new Promise((resolve,reject)=>{
+            const reader=new FileReader();
+            reader.onload=()=>resolve(reader.result);
+            reader.onerror=reject;
+            reader.readAsDataURL(file);
+        });
+        const loaded=await loadImage(data);
+        if(request!==overlayRequest)return;
+        overlay=loaded;overlayData=data;$('removeFrame').hidden=false;renderPrint();
+    } catch {alert('That PNG could not be opened.');}
 };
-$('removeFrame').onclick=()=>{overlayRequest++;overlay=null;$('customFrame').value='';$('removeFrame').hidden=true;renderPrint();};
+$('removeFrame').onclick=()=>{overlayRequest++;overlay=null;overlayData=null;$('customFrame').value='';$('removeFrame').hidden=true;renderPrint();};
 document.querySelectorAll('[data-sticker]').forEach(button=>button.onclick=()=>{
     if(stickers.length>=30)return;
     stickers.push({text:button.dataset.sticker,x:.5,y:.12,size:65});
@@ -507,14 +614,223 @@ canvas.addEventListener('pointercancel',()=>{draggingSticker=null;});
 $('stickerSize').oninput=()=>{if(selectedSticker>=0){stickers[selectedSticker].size=Number($('stickerSize').value);renderPrint();}};
 $('removeSticker').onclick=()=>{if(selectedSticker>=0){stickers.splice(selectedSticker,1);selectSticker(-1);renderPrint();}};
 
-function download(blob,name){
-    const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
+/* Local-only recovery checkpoint before exporting. Safari may reload a
+   page when returning from a blob document or native download viewer. */
+const recoveryPointer = 'still-export-recovery:' + location.pathname;
+const recoveryFallback = recoveryPointer + ':fallback';
+const recoveryLifetime = 24 * 60 * 60 * 1000;
+let previewURL = null, previewDialog = null, previewReturnFocus = null;
+
+function openRecoveryDB() {
+    return new Promise((resolve,reject) => {
+        if (!window.indexedDB) return reject(new Error('Local recovery storage unavailable'));
+        const request=indexedDB.open('still-studio-recovery',1);
+        let settled=false;
+        const timeout=setTimeout(()=>finish(new Error('Local recovery storage timed out')),2500);
+        function finish(error,db) {
+            if(settled){db?.close();return;}
+            settled=true;clearTimeout(timeout);
+            if(error)reject(error);else resolve(db);
+        }
+        request.onupgradeneeded=()=>{
+            const db=request.result;
+            if(!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions',{keyPath:'id'});
+        };
+        request.onsuccess=()=>finish(null,request.result);
+        request.onerror=()=>finish(request.error || new Error('Local recovery storage error'));
+        request.onblocked=()=>finish(new Error('Local recovery storage is blocked'));
+    });
 }
-$('save').onclick=()=>{
+
+async function recoveryOperation(mode, action) {
+    const db=await openRecoveryDB();
+    try {
+        return await new Promise((resolve,reject)=>{
+            const tx=db.transaction('sessions',mode), store=tx.objectStore('sessions');
+            let result;
+            const timeout=setTimeout(()=>{try{tx.abort();}catch{}reject(new Error('Local recovery operation timed out'));},4000);
+            const request=action(store);
+            if(request) request.onsuccess=()=>{result=request.result;};
+            tx.oncomplete=()=>{clearTimeout(timeout);resolve(result);};
+            tx.onerror=()=>{clearTimeout(timeout);reject(tx.error);};
+            tx.onabort=()=>{clearTimeout(timeout);reject(tx.error || new Error('Local recovery cancelled'));};
+        });
+    } finally { db.close(); }
+}
+
+const recoverySettings = ['timer','filter','framing','facing','mirror','sound','brightness','contrast','pattern','borderWidth','caption','font','dateStyle'];
+
+function snapshotSession(id) {
+    return {
+        id, expiresAt:Date.now()+recoveryLifetime,
+        layout:layout.id, orientation, frame, ink,
+        photos:photos.map(photo=>photo?.src || null),
+        stickers:stickers.map(sticker=>({...sticker})),
+        overlayData,
+        settings:Object.fromEntries(recoverySettings.map(key=>{
+            const el=$(key);return [key,el.type==='checkbox'?el.checked:el.value];
+        }))
+    };
+}
+
+async function saveRecovery() {
+    try {
+        let id=sessionStorage.getItem(recoveryPointer);
+        if(!id) {
+            id=typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2);
+            sessionStorage.setItem(recoveryPointer,id);
+        }
+        const snapshot=snapshotSession(id);
+        try {
+            // Use IndexedDB rather than localStorage to avoid small data quotas.
+            await recoveryOperation('readwrite',store=>store.put(snapshot));
+            sessionStorage.removeItem(recoveryFallback);
+            // Best-effort cleanup of expired checkpoints.
+            recoveryOperation('readwrite',store=>{
+                const cursor=store.openCursor();
+                cursor.onsuccess=()=>{
+                    const row=cursor.result;
+                    if(row){if(row.value.expiresAt<Date.now())row.delete();row.continue();}
+                };
+            }).catch(()=>{});
+        } catch {
+            // Private browsing can block IndexedDB. Try tab-scoped storage too.
+            sessionStorage.setItem(recoveryFallback,JSON.stringify(snapshot));
+        }
+        return true;
+    } catch {
+        clearRecovery();
+        return false;
+    }
+}
+
+function clearRecovery() {
+    try {
+        const id=sessionStorage.getItem(recoveryPointer);
+        sessionStorage.removeItem(recoveryPointer);
+        sessionStorage.removeItem(recoveryFallback);
+        if(id) recoveryOperation('readwrite',store=>store.delete(id)).catch(()=>{});
+    } catch {}
+}
+
+async function restoreRecovery() {
+    let id;
+    try { id=sessionStorage.getItem(recoveryPointer); } catch {return;}
+    if(!id)return;
+    exporting=true;updateControls();$('enter').disabled=true;$('layoutNext').disabled=true;
+    let recovered=false;
+    try {
+        let saved=null;
+        const fallback=sessionStorage.getItem(recoveryFallback);
+        if(fallback) saved=JSON.parse(fallback);
+        if(!saved || saved.id!==id) saved=await recoveryOperation('readonly',store=>store.get(id));
+        if(!saved || saved.expiresAt<Date.now()) {clearRecovery();return;}
+        const chosen=layouts.find(item=>item.id===saved.layout);
+        if(!chosen || !Array.isArray(saved.photos) || saved.photos.length!==chosen.count) {clearRecovery();return;}
+        const restored=await Promise.all(saved.photos.map(async src=>{
+            if(!src)return null;
+            try{return {src,image:await loadImage(src)};}catch{return null;}
+        }));
+        if(!restored.some(Boolean)){clearRecovery();return;}
+        layout=chosen;photos=restored;
+        frame=colours.some(c=>c[0]===saved.frame)?saved.frame:colours[0][0];
+        ink=colours.find(c=>c[0]===frame)[1];
+        stickers=Array.isArray(saved.stickers)?saved.stickers:[];
+        selectSticker(-1);
+        document.querySelectorAll('.swatch').forEach((button,index)=>{
+            const active=colours[index][0]===frame;
+            button.classList.toggle('active',active);button.setAttribute('aria-pressed',active);
+        });
+        for(const key of recoverySettings){
+            if(!Object.prototype.hasOwnProperty.call(saved.settings||{},key))continue;
+            const el=$(key);
+            if(el.type==='checkbox') el.checked=Boolean(saved.settings[key]);
+            else el.value=saved.settings[key];
+        }
+        overlay=overlayData=null;
+        if(saved.overlayData){
+            try {overlay=await loadImage(saved.overlayData);overlayData=saved.overlayData;}catch{}
+        }
+        $('removeFrame').hidden=!overlay;
+        exporting=false;
+        setOrientation(saved.orientation);
+        setStep(3);
+        recovered=true;
+    }catch(error){console.warn('Could not restore local photo session',error);}
+    finally{
+        exporting=false;$('enter').disabled=false;$('layoutNext').disabled=false;updateControls();
+        if(recovered)$('downloadHint').textContent='Your photo session was restored.';
+    }
+}
+
+function closeExportPreview() {
+    if(!previewDialog)return;
+    // Keep the blob alive briefly in case Safari opens its native save sheet.
+    const oldURL=previewURL;
+    previewDialog.remove();previewDialog=null;previewURL=null;
+    document.body.classList.remove('export-preview-open');
+    document.removeEventListener('keydown',previewKeydown);
+    if(oldURL)setTimeout(()=>URL.revokeObjectURL(oldURL),120000);
+    previewReturnFocus?.focus();
+}
+function previewKeydown(event) {
+    if(event.key==='Escape'){event.preventDefault();closeExportPreview();return;}
+    if(event.key!=='Tab'||!previewDialog)return;
+    const focusable=[...previewDialog.querySelectorAll('button:not([hidden]), a[href]')];
+    if(!focusable.length)return;
+    const first=focusable[0],last=focusable[focusable.length-1];
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+}
+
+function showExportPreview(blob,name,kind,recovered) {
+    closeExportPreview();
+    previewReturnFocus=document.activeElement;
+    previewURL=URL.createObjectURL(blob);
+    const dialog=document.createElement('div');
+    dialog.className='export-preview';
+    dialog.setAttribute('role','dialog');
+    dialog.setAttribute('aria-modal','true');
+    dialog.setAttribute('aria-label',kind==='gif'?'Animated GIF preview':'Photo strip preview');
+    const panel=document.createElement('section');panel.className='export-preview-panel';
+    const header=document.createElement('div');header.className='export-preview-header';
+    const title=document.createElement('h2');title.textContent=kind==='gif'?'Your animated GIF':'Your photo strip';
+    const close=document.createElement('button');close.type='button';close.className='secondary';close.textContent='Close';close.onclick=closeExportPreview;
+    header.append(title,close);
+    const image=document.createElement('img');image.src=previewURL;image.alt=kind==='gif'?'Animated slideshow of your photos':'Your completed photo strip';image.className='export-preview-image';
+    const actions=document.createElement('div');actions.className='export-preview-actions';
+    const save=document.createElement('a');save.className='primary';save.href=previewURL;
+    save.download=name;save.target='_blank';save.rel='noopener';save.textContent=kind==='gif'?'Download GIF':'Download PNG';
+    actions.append(save);
+    try {
+        const file=new File([blob],name,{type:blob.type});
+        if(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]})){
+            const share=document.createElement('button');share.type='button';share.className='secondary';share.textContent='Share / Save';
+            share.onclick=async()=>{
+                try{await navigator.share({files:[file],title:'Still Studio'});}
+                catch(error){if(error.name!=='AbortError')note.textContent='Sharing is unavailable. Use Download instead.';}
+            };
+            actions.append(share);
+        }
+    }catch{}
+    const note=document.createElement('p');note.className='fine';
+    note.textContent=recovered?'Close this preview to return to your photos. Your session is saved temporarily on this device.':'Close this preview to keep your photos. Your browser blocked recovery storage, so avoid leaving this page.';
+    panel.append(header,image,actions,note);dialog.append(panel);
+    dialog.onclick=event=>{if(event.target===dialog)closeExportPreview();};
+    previewDialog=dialog;document.body.append(dialog);document.body.classList.add('export-preview-open');
+    document.addEventListener('keydown',previewKeydown);close.focus();
+}
+$('save').onclick=async()=>{
     if(!filled()||busy())return;
-    const output=document.createElement('canvas');paintPrint(output,layout,photos,true,false);
-    setStep(4);
-    output.toBlob(blob=>{if(blob)download(blob,'still-photobooth.png');},'image/png');
+    exporting=true;updateControls();
+    try{
+        const output=document.createElement('canvas');paintPrint(output,layout,photos,true,false);
+        const blob=await new Promise(resolve=>output.toBlob(resolve,'image/png'));
+        if(!blob)throw Error('Could not create PNG');
+        const checkpoint=await saveRecovery();
+        exporting=false;setStep(4);showExportPreview(blob,'still-photobooth.png','png',checkpoint);
+    }catch(error){$('downloadHint').textContent=error.message;}
+    finally{exporting=false;updateControls();}
 };
 $('gif').onclick=async()=>{
     if(filled()<2||busy())return;
@@ -524,14 +840,18 @@ $('gif').onclick=async()=>{
         const frames=[],previewLayout={count:1,cols:1};
         for(const photo of photos.filter(Boolean)){
             const full=document.createElement('canvas');paintPrint(full,previewLayout,[photo],false,false);
-            const small=document.createElement('canvas');small.width=320;small.height=Math.round(full.height*320/full.width);
-            const ctx=small.getContext('2d');ctx.drawImage(full,0,0,small.width,small.height);
-            frames.push({width:small.width,height:small.height,pixels:ctx.getImageData(0,0,small.width,small.height).data});
+            // Use the full 800px print canvas for a sharper animated photo.
+            const ctx=full.getContext('2d');
+            frames.push({width:full.width,height:full.height,pixels:ctx.getImageData(0,0,full.width,full.height).data});
         }
-        const result=encodeStillGif(frames,75);download(result,'still-photobooth.gif');
-        exporting=false;setStep(4);$('downloadHint').textContent='Your animated GIF is ready.';
+        const result=await encodeStillGif(frames,75,(index,total)=>{
+            $('downloadHint').textContent='Creating high-quality GIF… '+index+' / '+total;
+        });
+        const checkpoint=await saveRecovery();
+        exporting=false;setStep(4);showExportPreview(result,'still-photobooth.gif','gif',checkpoint);
     }catch(error){$('downloadHint').textContent='Could not create GIF: '+error.message;}
     finally{exporting=false;updateControls();}
 };
 
-updateLayoutOptions();applyVideoStyle();render();setStep(0);
+updateLayoutOptions();applyVideoStyle();setOrientation(orientation);setStep(0);
+restoreRecovery();
